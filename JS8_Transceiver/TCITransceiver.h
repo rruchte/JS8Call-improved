@@ -49,7 +49,6 @@ private:
   void handle_split_changed(bool);
   void handle_mode_changed(QString);
   void handle_ptt_changed(bool);
-  void handle_rx_audio_frame(QByteArray, int sampleRate);
   void handle_disconnected();
   void handle_error(QString);
 
@@ -67,10 +66,6 @@ private:
   bool ready_ = false;
   bool connection_loss_reported_ = false;
   bool applying_remote_state_ = false;
-
-  qint64 rx_audio_frames_ = 0;
-  qint64 rx_audio_bytes_ = 0;
-  int rx_audio_sample_rate_ = 0;
 
   QTimer *reconnect_timer_ = nullptr;
   bool should_reconnect_ = false;

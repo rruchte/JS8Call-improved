@@ -68,9 +68,6 @@ TCITransceiver::TCITransceiver(TransceiverFactory::ParameterPack const &params,
     connect(m_client, &TCIClient::pttChanged,
             this, &TCITransceiver::handle_ptt_changed);
 
-    connect(m_client, &TCIClient::rxAudioFrame,
-        this, &TCITransceiver::handle_rx_audio_frame);
-
     connect(m_client, &TCIClient::ready,
         this, &TCITransceiver::handle_ready,
         Qt::QueuedConnection);
@@ -182,15 +179,6 @@ int TCITransceiver::do_start()
 
     started_ = true;
     connection_loss_reported_ = false;
-
-    // handle_ready() issues the one-time state queries for each session.
-    // The TCI server broadcasts subsequent state changes.
-    m_client->configureAudio(48000, 1, 512);
-    m_client->startRxAudio();
-
-    rx_audio_frames_ = 0;
-    rx_audio_bytes_ = 0;
-    rx_audio_sample_rate_ = 0;
 
     TRACE_CAT("TCITransceiver", "started" << state());
 
@@ -366,24 +354,6 @@ void TCITransceiver::handle_ptt_changed(bool on)
     applying_remote_state_ = true;
     update_PTT(on);
     applying_remote_state_ = false;
-}
-
-void TCITransceiver::handle_rx_audio_frame(QByteArray pcm, int sampleRate)
-{
-    rx_audio_frames_++;
-    rx_audio_bytes_ += pcm.size();
-    rx_audio_sample_rate_ = sampleRate;
-
-    if (!(rx_audio_frames_ % 50)) {
-        TRACE_CAT_POLL("TCITransceiver",
-                       "RX audio frames =" << rx_audio_frames_
-                                           << "bytes =" << rx_audio_bytes_
-                                           << "last frame =" << pcm.size()
-                                           << "sample rate =" << sampleRate);
-    }
-
-    // Phase 1: diagnostic only.
-    // Next step: feed pcm into JS8Call's existing decoder/audio-input path.
 }
 
 void TCITransceiver::schedule_reconnect()

@@ -41,6 +41,7 @@ private:
   void create_client();
   void destroy_client();
   void retry_connection();
+  void monitor_rx();
 
   TCISession *m_session = nullptr;
   TCIClient *m_client = nullptr;
@@ -49,8 +50,12 @@ private:
   qreal m_rxGain = 1.0;
   QUrl m_url;
   QTimer *m_reconnectTimer = nullptr;
+  QTimer *m_rxMonitorTimer = nullptr;
   int m_framesPerBuffer = 0;
   QElapsedTimer m_rx_statistics_clock;
+  QElapsedTimer m_last_rx_frame;
+  QElapsedTimer m_last_rx_restart;
+  bool const m_recoverStalledRx = qEnvironmentVariableIntValue("JS8_TCI_RX_RECOVERY") == 1;
   qint64 m_rx_frames = 0;
   qint64 m_rx_bytes = 0;
   qint64 m_rx_short_writes = 0;

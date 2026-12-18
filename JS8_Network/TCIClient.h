@@ -6,6 +6,7 @@
 #include <QUrl>
 #include <QWebSocket>
 
+#include <atomic>
 #include <memory>
 
 class TCIClient final : public QObject
@@ -42,6 +43,27 @@ public:
 
   void startRxAudio();
   void stopRxAudio();
+
+  /** @brief Receive diagnostics for the current connection, on the client thread. */
+  struct RxStatistics {
+    quint64 binaryMessages = 0;
+    quint64 invalidMessages = 0;
+    quint64 audioFrames = 0;
+    quint64 decodedFrames = 0;
+    quint64 decodedBytes = 0;
+  };
+
+  /**
+   * @brief Return receive counters; call only on the client thread.
+   * @return Counters since the current connection began.
+   */
+  RxStatistics rxStatistics() const;
+
+  /**
+   * @brief Check whether the server has confirmed it is not transmitting.
+   * @return True only for a known receive state; call on the client thread.
+   */
+  bool isRxIdle() const;
 
   void sendTxAudio(QByteArray const &monoInt16Pcm,
                  TciTxAudioPolicy const &policy);
@@ -100,8 +122,8 @@ private:
 
   QWebSocket *socket_ = nullptr;
 
-  bool connected_ = false;
-  bool ready_ = false;
+  std::atomic_bool connected_{false};
+  std::atomic_bool ready_{false};
 
   int audio_sample_rate_ = 48000;
   int audio_channels_ = 1;
@@ -113,7 +135,7 @@ private:
   TciProtocolGeneration protocol_generation_ = TciProtocolGeneration::Unknown;
 
   QUrl url_;
-  bool connecting_ = false;
+  std::atomic_bool connecting_{false};
 
   bool rx_format_logged_ = false;
   bool chrono_format_logged_ = false;
@@ -121,6 +143,7 @@ private:
   bool policy_logged_ = false;
   bool push_policy_logged_ = false;
   bool tx_frame_logged_ = false;
+  RxStatistics rx_statistics_;
   bool ptt_state_seen_ = false;
   bool ptt_state_ = false;
 };

@@ -178,6 +178,13 @@ void TCIClient::queryPtt()
 
 void TCIClient::configureAudio(int sampleRate, int channels, int samplesPerFrame)
 {
+    if (QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(this, [this, sampleRate, channels, samplesPerFrame]() {
+            configureAudio(sampleRate, channels, samplesPerFrame);
+        }, Qt::QueuedConnection);
+        return;
+    }
+
     audio_sample_rate_ = sampleRate;
     audio_channels_ = channels;
     audio_samples_per_frame_ = samplesPerFrame;
@@ -415,9 +422,12 @@ void TCIClient::onTextMessageReceived(const QString &message)
 
 void TCIClient::onBinaryMessageReceived(QByteArray const &message)
 {
+    Q_ASSERT(QThread::currentThread() == thread());
+    ++rx_statistics_.binaryMessages;
     TCIStream::StreamFrame const frame = TCIStream::parseFrame(message);
 
     if (!frame.valid) {
+        ++rx_statistics_.invalidMessages;
         qWarning() << "Invalid TCI binary frame:" << message.size();
         return;
     }
@@ -458,6 +468,7 @@ void TCIClient::onBinaryMessageReceived(QByteArray const &message)
         return;
     }
 
+    ++rx_statistics_.audioFrames;
     if (!rx_format_logged_) {
         rx_format_logged_ = true;
         logBinaryFrame(QStringLiteral("RX"), frame, message.size());
@@ -475,6 +486,8 @@ void TCIClient::onBinaryMessageReceived(QByteArray const &message)
     if (monoInt16.isEmpty())
         return;
 
+    ++rx_statistics_.decodedFrames;
+    rx_statistics_.decodedBytes += quint64(monoInt16.size());
     Q_EMIT rxAudioFrame(monoInt16,
                         static_cast<int>(frame.sampleRate));
 }
@@ -504,8 +517,21 @@ void TCIClient::onErrorOccurred(QAbstractSocket::SocketError socketError)
     Q_EMIT error(message);
 }
 
+TCIClient::RxStatistics TCIClient::rxStatistics() const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    return rx_statistics_;
+}
+
+bool TCIClient::isRxIdle() const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    return ptt_state_seen_ && !ptt_state_;
+}
+
 void TCIClient::resetProtocolState()
 {
+    rx_statistics_ = {};
     server_info_ = {};
     capabilities_ = {};
     protocol_handler_.reset();
