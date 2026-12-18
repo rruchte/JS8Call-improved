@@ -10,11 +10,14 @@
 
 #include "JS8_Network/TCIClient.h"
 
-#include <QEventLoop>
+#include <QSemaphore>
 #include <QtGlobal>
 #include <QLoggingCategory>
 #include <QThread>
 #include <QTimer>
+
+#include <atomic>
+#include <memory>
 
 #include "moc_TCITransceiver.cpp"
 
@@ -138,45 +141,55 @@ int TCITransceiver::do_start()
     create_reconnect_timer();
     cancel_reconnect();
 
-    QEventLoop wait_loop;
-    QTimer timeout;
-    timeout.setSingleShot(true);
+    // A nested event loop can dispatch stop() and delete this transceiver
+    // while TransceiverBase::startup() is still on the stack.
+    enum class StartupResult { Waiting, Ready, Failed };
+    struct StartupWait {
+        QSemaphore done;
+        std::atomic<StartupResult> result{StartupResult::Waiting};
+    };
+    const auto wait = std::make_shared<StartupWait>();
 
-    auto ready_connection =
-        connect(m_client, &TCIClient::ready,
-                &wait_loop, &QEventLoop::quit,
-                Qt::QueuedConnection);
+    // The direct callbacks execute on the client thread. They only access
+    // shared wait state, which remains valid even if a callback races timeout.
+    const auto complete = [wait, client = m_client, url = m_url](StartupResult result) {
+        if (client->connectionUrl() != url)
+            return;
 
-    auto error_connection =
-        connect(m_client, &TCIClient::error,
-                &wait_loop, &QEventLoop::quit,
-                Qt::QueuedConnection);
+        auto expected = StartupResult::Waiting;
+        if (wait->result.compare_exchange_strong(expected, result))
+            wait->done.release();
+    };
 
-    auto timeout_connection =
-        connect(&timeout, &QTimer::timeout,
-                &wait_loop, &QEventLoop::quit);
+    const auto ready_connection =
+        connect(m_client, &TCIClient::ready, this,
+                [complete]() { complete(StartupResult::Ready); },
+                Qt::DirectConnection);
+    const auto error_connection =
+        connect(m_client, &TCIClient::error, this,
+                [complete]() { complete(StartupResult::Failed); },
+                Qt::DirectConnection);
+    const auto disconnected_connection =
+        connect(m_client, &TCIClient::disconnected, this,
+                [complete]() { complete(StartupResult::Failed); },
+                Qt::DirectConnection);
 
     m_session->connectToServer(m_url);
-    m_client->emitReadyIfReady();
-
-    timeout.start(5000);
-    wait_loop.exec();
+    const bool completed = wait->done.tryAcquire(1, 5000);
 
     disconnect(ready_connection);
     disconnect(error_connection);
-    disconnect(timeout_connection);
+    disconnect(disconnected_connection);
 
-    if (!ready_ && m_client->isReady()) {
-        ready_ = true;
-    }
-
-    if (!ready_) {
+    if (!completed || wait->result.load() != StartupResult::Ready ||
+        !m_client->isConnected() || !m_client->isReady()) {
         throw error{
             tr("TCI connection failed or timed out: %1")
                 .arg(m_url.toString())
         };
     }
 
+    ready_ = true;
     started_ = true;
     connection_loss_reported_ = false;
 
@@ -285,6 +298,9 @@ void TCITransceiver::poll()
 void TCITransceiver::handle_ready()
 {
     TRACE_CAT("TCITransceiver", "ready");
+
+    if (!started_ || stopping_ || !m_client->isConnected() || !m_client->isReady())
+        return;
 
     cancel_reconnect();
     reconnect_attempt_ = 0;
