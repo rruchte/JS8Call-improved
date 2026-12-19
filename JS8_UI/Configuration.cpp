@@ -466,6 +466,7 @@ class Configuration::impl final : public QDialog {
     bool open_rig(bool force = false);
     // bool set_mode ();
     void close_rig();
+    void shutdown_transceiver();
     TransceiverFactory::ParameterPack gather_rig_data() const;
     void enumerate_rigs();
     void set_rig_invariants();
@@ -558,6 +559,7 @@ class Configuration::impl final : public QDialog {
     Configuration *const self_; // back pointer to public interface
 
     QThread *transceiver_thread_;
+    QObject *transceiver_thread_context_ = nullptr;
     TransceiverFactory transceiver_factory_;
     QList<QMetaObject::Connection> rig_connections_;
     QTimer *tci_retry_timer_ = nullptr;
@@ -1125,6 +1127,10 @@ void Configuration::transceiver_offline() {
     qCDebug(configuration_js8)
         << "Configuration::transceiver_offline:" << m_->cached_rig_state_;
     m_->close_rig();
+}
+
+void Configuration::shutdown_transceiver() {
+    m_->shutdown_transceiver();
 }
 
 void Configuration::transceiver_frequency(Frequency f) {
@@ -1841,6 +1847,10 @@ Configuration::impl::impl(Configuration *self, QDir const &temp_directory,
     notification_audio_output_device_ = next_notification_audio_output_device_;
 
     transceiver_thread_ = new QThread{this};
+    transceiver_thread_context_ = new QObject;
+    transceiver_thread_context_->moveToThread(transceiver_thread_);
+    connect(transceiver_thread_, &QThread::finished,
+            transceiver_thread_context_, &QObject::deleteLater);
     transceiver_thread_->start();
 
     // A failed startup is shut down by TransceiverBase and Configuration.
@@ -1858,9 +1868,25 @@ Configuration::impl::impl(Configuration *self, QDir const &temp_directory,
 }
 
 Configuration::impl::~impl() {
-    transceiver_thread_->quit();
-    transceiver_thread_->wait();
+    shutdown_transceiver();
     write_settings();
+}
+
+void Configuration::impl::shutdown_transceiver() {
+    if (!transceiver_thread_->isRunning())
+        return;
+
+    tci_retrying_ = false;
+    close_rig();
+
+    // Queue quit behind the rig's stop request so CAT can release PTT
+    // before the shared TCI session is destroyed.
+    QMetaObject::invokeMethod(transceiver_thread_context_,
+        [thread = transceiver_thread_]() { thread->quit(); },
+        Qt::QueuedConnection);
+    transceiver_thread_->wait();
+    transceiver_thread_context_ = nullptr;
+    transceiver_factory_.set_tci_session(nullptr);
 }
 
 void Configuration::impl::initialize_models() {
